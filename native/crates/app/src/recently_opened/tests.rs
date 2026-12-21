@@ -96,3 +96,25 @@ fn the_dock_gets_existing_folders_after_files_most_recent_last() {
     let expected = [("/c", false), ("/b", false), ("/a", false), ("/f6", true), ("/f5", true), ("/f4", true), ("/f3", true), ("/f2", true), ("/f0", true), ("/w.code-workspace", false)];
     assert_eq!(documents, expected.map(|(path, dir)| (path.to_string(), dir)));
 }
+
+/// `updateWindowsJumpList`: folders and workspaces, then up to 3 files, most recent first and as many as Explorer has
+/// slots for; entries the port cannot open and git's files stay out.
+#[cfg(windows)]
+#[test]
+fn the_jump_list_has_folders_then_files_up_to_its_slots() {
+    let folders = (0..9).map(|index| entry(Kind::Folder, Path::new(&format!("C:\\f{index}")), None));
+    let remote = json!({ "folderUri": "vscode-remote://ssh-remote%2Bhost/home" });
+    let first = [remote, entry(Kind::Workspace, Path::new("C:\\w.code-workspace"), None), entry(Kind::Folder, Path::new("D:\\"), None)];
+    let files = ["C:\\repo\\COMMIT_EDITMSG", "C:\\a b.txt", "C:\\b", "C:\\c", "C:\\d"].iter().map(|file| entry(Kind::File, Path::new(file), None)).collect();
+    let recent = RecentlyOpened { workspaces: first.into_iter().chain(folders).collect(), files };
+    let categories = jump_list_categories(&recent, 6, "rscode.exe");
+    let shown: Vec<_> = categories.iter().map(|category| (category.name.as_str(), category.items.iter().map(|item| (item.title.as_str(), item.arguments.as_str())).collect::<Vec<_>>())).collect();
+    // `fsPath` has a lower case drive letter.
+    assert_eq!(shown, [
+        ("Recent Folders & Workspaces", vec![("w (Workspace)", r#""c:\w.code-workspace""#), ("d:\\", r#""d:\\""#), ("f0", r#""c:\f0""#)]),
+        ("Recent Files", vec![("a b.txt", r#""c:\a b.txt""#), ("b", r#""c:\b""#), ("c", r#""c:\c""#)]),
+    ]);
+    for path in ["D:\\", "C:\\a b.txt"] {
+        assert_eq!(jump_list::unquoted(&jump_list::quoted(path)), Some(path));
+    }
+}

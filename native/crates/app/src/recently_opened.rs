@@ -2,6 +2,8 @@
 //! `history.recentlyOpenedPathsList` in the shared storage in workspaces.ts `toStoreData` form. Entries stay as
 //! stored, so ones of schemes the port cannot open (remote) survive its writes.
 
+#[cfg(windows)]
+mod jump_list;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +24,9 @@ const COMMON_FILES_FILTER: [&str; 3] = ["COMMIT_EDITMSG", "MERGE_MSG", "git-reba
 const MAX_DOCK_WORKSPACES: usize = 7;
 /// ...`MAX_MACOS_DOCK_RECENT_ENTRIES_TOTAL`.
 const MAX_DOCK_ENTRIES: usize = 10;
+/// The jump list's slots that go to files when there are any.
+#[cfg(windows)]
+const MAX_JUMP_LIST_FILES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -185,6 +190,68 @@ pub fn set_dock_documents(documents: &[(PathBuf, bool)]) {
 /// Tests leave the machine's Dock alone; Linux and Windows have no Dock.
 #[cfg(any(test, not(target_os = "macos")))]
 pub fn set_dock_documents(_documents: &[(PathBuf, bool)]) {}
+
+/// `updateWindowsJumpList`: New Window, the recent folders and workspaces and the recent files in the menu of the
+/// taskbar button. Entries the user removed there leave the recently opened too. Upstream leaves files to the shell's
+/// own Recent category, which lists only types the app is registered for; here they are a category like the folders.
+#[cfg(windows)]
+pub fn update_jump_list(shared: &std::sync::Mutex<Storage>) -> windows::core::Result<()> {
+    use crate::nls::localize_key;
+    let program = std::env::current_exe()?.to_string_lossy().into_owned();
+    let scope = "vs/platform/workspaces/electron-main/workspacesHistoryMainService";
+    let new_window = jump_list::Item {
+        title: localize_key(Some(&format!("{scope}#newWindow")), "New Window").into_owned(),
+        description: localize_key(Some(&format!("{scope}#newWindowDesc")), "Opens a new window").into_owned(),
+        arguments: "-n".into(),
+        icon: program.clone(),
+    };
+    jump_list::publish(None, &program, &[new_window], |slots, removed| {
+        let mut shared = shared.lock().unwrap();
+        let removed: Vec<String> = removed.iter().filter_map(|arguments| jump_list::unquoted(arguments)).map(|path| file_uri_string(Path::new(path))).collect();
+        if !removed.is_empty() {
+            remove(&mut shared, &removed.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        jump_list_categories(&load(&mut shared), slots, &program)
+    })
+}
+
+/// The recent folders and workspaces, then the recent files, most recent first and `slots` in all. The disk is not
+/// asked whether they exist, as upstream does not: a path on a sleeping network drive would hold the list up.
+#[cfg(windows)]
+fn jump_list_categories(recent: &RecentlyOpened, slots: usize, program: &str) -> Vec<jump_list::Category> {
+    use crate::nls::localize_key;
+    let item = |path: &Path, title: String, icon: &str| jump_list::Item {
+        title,
+        description: path.to_string_lossy().into_owned(),
+        arguments: jump_list::quoted(&path.to_string_lossy()),
+        icon: icon.into(),
+    };
+    // A drive's root has no name.
+    let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+    let files = recent.files.iter().filter_map(path).filter(|file| !is_common_file(file));
+    let files: Vec<_> = files.map(|file| item(&file, name(&file), program)).take(MAX_JUMP_LIST_FILES.min(slots / 2)).collect();
+    let mut has_workspaces = false;
+    let folders = recent.workspaces.iter().filter_map(|entry| Some((kind(entry)?, path(entry)?))).take(slots - files.len());
+    let folders: Vec<_> = folders
+        .map(|(kind, path)| {
+            let title = match kind {
+                Kind::Workspace => {
+                    has_workspaces = true;
+                    format!("{} (Workspace)", name(&path.with_extension("")))
+                }
+                _ => name(&path),
+            };
+            // `simulate folder icon`.
+            item(&path, title, "explorer.exe")
+        })
+        .collect();
+    let scope = "vs/platform/workspaces/electron-main/workspacesHistoryMainService";
+    let folders_name = match has_workspaces {
+        true => localize_key(Some(&format!("{scope}#recentFoldersAndWorkspaces")), "Recent Folders & Workspaces").into_owned(),
+        false => localize_key(Some(&format!("{scope}#recentFolders")), "Recent Folders").into_owned(),
+    };
+    vec![jump_list::Category { name: folders_name, items: folders }, jump_list::Category { name: "Recent Files".into(), items: files }]
+}
 
 fn is_common_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| COMMON_FILES_FILTER.iter().any(|filter| name == *filter))

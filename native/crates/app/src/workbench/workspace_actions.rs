@@ -34,6 +34,17 @@ struct DockDocuments {
 
 impl gpui::Global for DockDocuments {}
 
+/// The app's one pending update of the Windows jump list, and the recently opened it last showed.
+#[cfg(windows)]
+#[derive(Default)]
+struct JumpList {
+    update: Option<Task<()>>,
+    shown: Option<recently_opened::RecentlyOpened>,
+}
+
+#[cfg(windows)]
+impl gpui::Global for JumpList {}
+
 /// `IWindowOpenable`: a folder or `.code-workspace` file opens as the window's workspace, anything else as a file.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Openable {
@@ -428,6 +439,8 @@ impl Workbench {
         self.recently_opened = recently_opened::load(&mut self.shared_storage.lock().unwrap());
         self.update_menubar(window, cx);
         self.update_dock_documents(cx);
+        #[cfg(windows)]
+        self.update_jump_list(cx);
     }
 
     /// `macOSRecentDocumentsUpdater`: the Dock's recent documents follow the list 800 ms after its last change, from
@@ -453,6 +466,37 @@ impl Workbench {
         });
         // A new change cancels the waiting update, as `ThrottledDelayer.trigger` does.
         cx.default_global::<DockDocuments>().update = Some(update);
+    }
+
+    /// `handleWindowsJumpList`: the jump list follows the list, off the main thread and only when it changed. Not in
+    /// portable mode, to leave no traces on the machine, and not in tests, which leave the machine's list alone.
+    #[cfg(windows)]
+    fn update_jump_list(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) || crate::portable::data().is_some() {
+            return;
+        }
+        let storage = self.shared_storage.clone();
+        let update = cx.spawn(async move |_, cx| {
+            // A burst of changes updates once, as the Dock does.
+            cx.background_executor().timer(DOCK_DOCUMENTS_DELAY).await;
+            let shown = cx.update(|cx| cx.default_global::<JumpList>().shown.take());
+            let shown = cx.background_executor().spawn(async move {
+                let recent = recently_opened::load(&mut storage.lock().unwrap());
+                if shown.as_ref() == Some(&recent) {
+                    return shown;
+                }
+                match recently_opened::update_jump_list(&storage) {
+                    // Read again: the entries the user removed from the jump list are gone.
+                    Ok(()) => Some(recently_opened::load(&mut storage.lock().unwrap())),
+                    Err(error) => {
+                        eprintln!("[jump list] {error}");
+                        None
+                    }
+                }
+            }).await;
+            cx.update(|cx| cx.default_global::<JumpList>().shown = shown);
+        });
+        cx.default_global::<JumpList>().update = Some(update);
     }
 
     /// menubarControl.ts `onDidChangeWindowFocus`: other windows (processes) change the list, so it is read again
