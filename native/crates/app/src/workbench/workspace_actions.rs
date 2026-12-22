@@ -489,32 +489,30 @@ impl Workbench {
                 cx.background_executor().timer(DOCK_DOCUMENTS_DELAY).await;
             }
             let shown = cx.update(|cx| cx.default_global::<JumpList>().shown.take());
-            let (shown, changed) = cx.background_executor().spawn(async move {
+            let shown = cx.background_executor().spawn(async move {
                 let recent = recently_opened::load(&mut storage.lock().unwrap());
                 if shown.as_ref() == Some(&recent) {
-                    return (shown, false);
+                    return shown;
                 }
                 match recently_opened::update_jump_list(&storage) {
-                    Ok(published) => {
-                        let changed = published != recent;
-                        (Some(published), changed)
-                    }
+                    Ok(published) => Some(published),
                     Err(error) => {
                         eprintln!("[jump list] {error}");
-                        (None, false)
+                        None
                     }
                 }
             }).await;
-            cx.update(|cx| cx.default_global::<JumpList>().shown = shown);
-            if changed {
-                // `removeRecentlyOpened` fires `onDidChangeRecentlyOpened`: Open Recent loses the removed entries too.
-                let _ = window.update(cx, |_, window, cx| {
-                    workbench.update(cx, |workbench, cx| {
+            // `removeRecentlyOpened` fires `onDidChangeRecentlyOpened`: Open Recent loses the removed entries too. The
+            // menu is what is compared, as a replaced update may have taken them out of the storage already.
+            let _ = window.update(cx, |_, window, cx| {
+                workbench.update(cx, |workbench, cx| {
+                    if shown.as_ref().is_some_and(|shown| *shown != workbench.recently_opened) {
                         workbench.recently_opened = recently_opened::load(&mut workbench.shared_storage.lock().unwrap());
                         workbench.update_menubar(window, cx);
-                    })
-                });
-            }
+                    }
+                })
+            });
+            cx.update(|cx| cx.default_global::<JumpList>().shown = shown);
         });
         cx.default_global::<JumpList>().update = Some(update);
     }

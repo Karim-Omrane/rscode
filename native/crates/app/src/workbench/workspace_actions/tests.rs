@@ -456,6 +456,28 @@ fn an_entry_removed_from_the_jump_list_leaves_open_recent(cx: &mut TestAppContex
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An update replaced while it wrote the jump list has already taken the removed entry out of the storage; the update
+/// that replaced it still takes the entry out of Open Recent.
+#[cfg(windows)]
+#[gpui::test]
+fn a_replaced_jump_list_update_still_refreshes_open_recent(cx: &mut TestAppContext) {
+    use crate::recently_opened::{Kind, add, entry, jump_list, path, update_jump_list};
+    let (dir, workbench, cx) = workbench_with("jump-list-replaced", "{}", cx);
+    let (kept, removed) = (entry(Kind::Folder, Path::new("C:\\kept"), None), entry(Kind::Folder, Path::new("C:\\removed"), None));
+    jump_list::fake::set(vec![jump_list::quoted(&path(&removed).unwrap().to_string_lossy())]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        add(&mut workbench.shared_storage.lock().unwrap(), vec![kept.clone(), removed]);
+        workbench.recently_opened_changed(window, cx);
+        // The replaced update's write, which ends after the menu was read.
+        update_jump_list(&workbench.shared_storage).unwrap();
+        assert_eq!(workbench.recently_opened.workspaces.len(), 2);
+    });
+    cx.executor().advance_clock(super::DOCK_DOCUMENTS_DELAY);
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.recently_opened.workspaces.clone()), [kept]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Clear Recently Opened writes the jump list although this process last wrote an empty one: another process may have
 /// filled it since.
 #[cfg(windows)]
