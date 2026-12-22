@@ -111,10 +111,42 @@ fn the_jump_list_has_folders_then_files_up_to_its_slots() {
     let shown: Vec<_> = categories.iter().map(|category| (category.name.as_str(), category.items.iter().map(|item| (item.title.as_str(), item.arguments.as_str())).collect::<Vec<_>>())).collect();
     // `fsPath` has a lower case drive letter.
     assert_eq!(shown, [
-        ("Recent Folders & Workspaces", vec![("w (Workspace)", r#""c:\w.code-workspace""#), ("d:\\", r#""d:\\""#), ("f0", r#""c:\f0""#)]),
+        ("Recent Folders & Workspaces", vec![("w (Workspace)", r#""c:\w.code-workspace""#), ("D:\\", r#""d:\\""#), ("f0", r#""c:\f0""#)]),
         ("Recent Files", vec![("a b.txt", r#""c:\a b.txt""#), ("b", r#""c:\b""#), ("c", r#""c:\c""#)]),
     ]);
     for path in ["D:\\", "C:\\a b.txt"] {
         assert_eq!(jump_list::unquoted(&jump_list::quoted(path)), Some(path));
     }
+}
+
+/// `getWindowsJumpListLabel`: a stored label gives the title and the description, else the path does.
+#[cfg(windows)]
+#[test]
+fn a_stored_label_names_the_jump_list_entry() {
+    let labelled = entry(Kind::Folder, Path::new("C:\\a"), Some("D:\\work\\Mine".into()));
+    let recent = RecentlyOpened { workspaces: vec![labelled, entry(Kind::Folder, Path::new("C:\\b"), None)], files: Vec::new() };
+    let categories = jump_list_categories(&recent, 6, "rscode.exe");
+    let shown: Vec<_> = categories[0].items.iter().map(|item| (item.title.as_str(), item.description.as_str(), item.arguments.as_str())).collect();
+    assert_eq!(shown, [("Mine", "D:\\work\\Mine", r#""c:\a""#), ("b", "C:\\b", r#""c:\b""#)]);
+}
+
+/// `updateWindowsJumpList`: what the user removed from the jump list leaves the recently opened, New Window aside.
+#[cfg(windows)]
+#[test]
+fn entries_removed_from_the_jump_list_leave_the_recently_opened() {
+    let mut shared = Storage::in_memory();
+    add(&mut shared, vec![entry(Kind::Folder, Path::new("D:\\"), None), entry(Kind::Folder, Path::new("C:\\a b"), None), entry(Kind::File, Path::new("C:\\c.txt"), None)]);
+    let items: Vec<_> = jump_list_categories(&load(&mut shared), 6, "rscode.exe").into_iter().flat_map(|category| category.items).collect();
+    let recent = without_removed(&mut shared, &["-n".into(), items[0].arguments.clone(), items[2].arguments.clone()]);
+    assert_eq!(recent.workspaces.iter().filter_map(path).collect::<Vec<_>>(), [Path::new("c:\\a b")]);
+    assert_eq!(recent.files, Vec::<Value>::new());
+    assert_eq!(load(&mut shared), recent);
+}
+
+/// Windows counts UTF-16 units: an emoji is two, and is never cut in half.
+#[cfg(windows)]
+#[test]
+fn jump_list_text_is_clipped_by_utf16_units() {
+    assert_eq!(jump_list::clipped(&"a".repeat(300)), "a".repeat(255));
+    assert_eq!(jump_list::clipped(&"\u{1F600}".repeat(200)), "\u{1F600}".repeat(127));
 }

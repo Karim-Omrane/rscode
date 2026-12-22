@@ -310,7 +310,7 @@ mod custom_editor_outline;
 mod notebook_accessible_view;
 mod url_actions;
 pub(crate) mod url_handler;
-mod workspace_actions;
+pub(crate) mod workspace_actions;
 mod workspace_editing;
 mod workspace_trust_editor;
 mod workspace_trust_view;

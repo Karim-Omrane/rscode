@@ -1,6 +1,8 @@
 //! The Windows jump list, the menu of the app's taskbar button and Start entry: what `app.setJumpList` does for
 //! workspacesHistoryMainService.ts `updateWindowsJumpList`, through `ICustomDestinationList`.
 
+use std::sync::Mutex;
+
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
@@ -11,7 +13,7 @@ use windows::core::{GUID, HSTRING, Interface, Result};
 
 /// `PKEY_Title`: the text of an entry.
 const TITLE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9), pid: 2 };
-/// Windows refuses longer titles and descriptions (microsoft/vscode#111177).
+/// Windows refuses titles and descriptions of more UTF-16 units (microsoft/vscode#111177).
 const MAX_TEXT: usize = 255;
 /// Windows' longest command line, the room for the arguments of a removed entry.
 const MAX_ARGUMENTS: usize = 32768;
@@ -33,17 +35,21 @@ pub struct Category {
     pub items: Vec<Item>,
 }
 
-/// Replaces the jump list of `app_id` (`None`: this process) by `tasks` and the categories `categories` returns for
-/// the slots Explorer asks for and the arguments of the entries the user removed. Windows refuses a category with a
-/// removed entry (microsoft/vscode#15052). Blocks on the shell, so never call it on the main thread.
-pub fn publish(app_id: Option<&str>, program: &str, tasks: &[Item], categories: impl FnOnce(usize, Vec<String>) -> Vec<Category> + Send) -> Result<()> {
+/// One list is written at a time, so the last one written has the newest history.
+static PUBLISHING: Mutex<()> = Mutex::new(());
+
+/// Replaces this process's jump list by `tasks` and the categories `categories` returns for the slots Explorer asks
+/// for and the arguments of the entries the user removed. Windows refuses a category with a removed entry
+/// (microsoft/vscode#15052). Blocks on the shell, so never call it on the main thread.
+pub fn publish(program: &str, tasks: &[Item], categories: impl FnOnce(usize, Vec<String>) -> Vec<Category> + Send) -> Result<()> {
+    let _publishing = PUBLISHING.lock().unwrap();
     // A thread of its own: the executor's threads belong to a multithreaded apartment.
     std::thread::scope(|scope| {
         let publish = scope.spawn(|| {
             // SAFETY: COM starts on this new thread and ends on it after `write` released every interface.
             unsafe {
                 CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-                let written = write(app_id, program, tasks, categories);
+                let written = write(program, tasks, categories);
                 CoUninitialize();
                 written
             }
@@ -54,13 +60,10 @@ pub fn publish(app_id: Option<&str>, program: &str, tasks: &[Item], categories: 
 
 /// # Safety
 /// COM is initialized on this thread.
-unsafe fn write(app_id: Option<&str>, program: &str, tasks: &[Item], categories: impl FnOnce(usize, Vec<String>) -> Vec<Category>) -> Result<()> {
+unsafe fn write(program: &str, tasks: &[Item], categories: impl FnOnce(usize, Vec<String>) -> Vec<Category>) -> Result<()> {
     // SAFETY: COM is initialized (the caller); the strings and arrays outlive the calls that borrow them.
     unsafe {
         let list: ICustomDestinationList = CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
-        if let Some(app_id) = app_id {
-            list.SetAppID(&HSTRING::from(app_id))?;
-        }
         let mut slots = 0;
         let removed: IObjectArray = list.BeginList(&mut slots)?;
         let mut removed_arguments = Vec::new();
@@ -103,8 +106,14 @@ unsafe fn links(program: &str, items: &[Item]) -> Result<IObjectCollection> {
     }
 }
 
-fn clipped(text: &str) -> String {
-    text.chars().take(MAX_TEXT).collect()
+pub(super) fn clipped(text: &str) -> String {
+    let mut units = 0;
+    text.chars()
+        .take_while(|char| {
+            units += char.len_utf16();
+            units <= MAX_TEXT
+        })
+        .collect()
 }
 
 /// `path` as one argument: a trailing `\` (a drive's root) would escape the closing quote.

@@ -15,6 +15,8 @@ use storage::Storage;
 
 use crate::editor_history::{file_path, file_uri_string};
 use crate::quick_input::path_label;
+#[cfg(windows)]
+use crate::workbench::workspace_actions::split_recent_label;
 
 pub const STORAGE_KEY: &str = "history.recentlyOpenedPathsList";
 const MAX_TOTAL_RECENT_ENTRIES: usize = 500;
@@ -92,7 +94,7 @@ pub fn label(entry: &Value) -> String {
     }
     let path = path(entry).expect("a `file` entry");
     match kind(entry) {
-        Some(Kind::Workspace) => format!("{} (Workspace)", path_label(&path.with_extension(""), None)),
+        Some(Kind::Workspace) => crate::nls::localize_args("vs/workbench/services/label/common/labelService#workspaceNameVerbose", "{0} (Workspace)", &[&path_label(&path.with_extension(""), None)]),
         _ => path_label(&path, None),
     }
 }
@@ -194,8 +196,9 @@ pub fn set_dock_documents(_documents: &[(PathBuf, bool)]) {}
 /// `updateWindowsJumpList`: New Window, the recent folders and workspaces and the recent files in the menu of the
 /// taskbar button. Entries the user removed there leave the recently opened too. Upstream leaves files to the shell's
 /// own Recent category, which lists only types the app is registered for; here they are a category like the folders.
+/// Returns the recently opened the list was made of.
 #[cfg(windows)]
-pub fn update_jump_list(shared: &std::sync::Mutex<Storage>) -> windows::core::Result<()> {
+pub fn update_jump_list(shared: &std::sync::Mutex<Storage>) -> windows::core::Result<RecentlyOpened> {
     use crate::nls::localize_key;
     let program = std::env::current_exe()?.to_string_lossy().into_owned();
     let scope = "vs/platform/workspaces/electron-main/workspacesHistoryMainService";
@@ -205,14 +208,22 @@ pub fn update_jump_list(shared: &std::sync::Mutex<Storage>) -> windows::core::Re
         arguments: "-n".into(),
         icon: program.clone(),
     };
-    jump_list::publish(None, &program, &[new_window], |slots, removed| {
-        let mut shared = shared.lock().unwrap();
-        let removed: Vec<String> = removed.iter().filter_map(|arguments| jump_list::unquoted(arguments)).map(|path| file_uri_string(Path::new(path))).collect();
-        if !removed.is_empty() {
-            remove(&mut shared, &removed.iter().map(String::as_str).collect::<Vec<_>>());
-        }
-        jump_list_categories(&load(&mut shared), slots, &program)
-    })
+    let mut published = RecentlyOpened::default();
+    jump_list::publish(&program, &[new_window], |slots, removed| {
+        published = without_removed(&mut shared.lock().unwrap(), &removed);
+        jump_list_categories(&published, slots, &program)
+    })?;
+    Ok(published)
+}
+
+/// The recently opened after the entries the user removed from the jump list, given by their arguments, left it.
+#[cfg(windows)]
+fn without_removed(shared: &mut Storage, removed: &[String]) -> RecentlyOpened {
+    let uris: Vec<String> = removed.iter().filter_map(|arguments| jump_list::unquoted(arguments)).map(|path| file_uri_string(Path::new(path))).collect();
+    if !uris.is_empty() {
+        remove(shared, &uris.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    load(shared)
 }
 
 /// The recent folders and workspaces, then the recent files, most recent first and `slots` in all. The disk is not
@@ -220,31 +231,20 @@ pub fn update_jump_list(shared: &std::sync::Mutex<Storage>) -> windows::core::Re
 #[cfg(windows)]
 fn jump_list_categories(recent: &RecentlyOpened, slots: usize, program: &str) -> Vec<jump_list::Category> {
     use crate::nls::localize_key;
-    let item = |path: &Path, title: String, icon: &str| jump_list::Item {
-        title,
-        description: path.to_string_lossy().into_owned(),
+    // `getWindowsJumpListLabel`: a stored label wins over the path.
+    let item = |entry: &Value, path: &Path, icon: &str| jump_list::Item {
+        title: split_recent_label(&label(entry)).0,
+        description: entry["label"].as_str().map_or_else(|| path_label(path, None), str::to_owned),
         arguments: jump_list::quoted(&path.to_string_lossy()),
         icon: icon.into(),
     };
-    // A drive's root has no name.
-    let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-    let files = recent.files.iter().filter_map(path).filter(|file| !is_common_file(file));
-    let files: Vec<_> = files.map(|file| item(&file, name(&file), program)).take(MAX_JUMP_LIST_FILES.min(slots / 2)).collect();
-    let mut has_workspaces = false;
-    let folders = recent.workspaces.iter().filter_map(|entry| Some((kind(entry)?, path(entry)?))).take(slots - files.len());
-    let folders: Vec<_> = folders
-        .map(|(kind, path)| {
-            let title = match kind {
-                Kind::Workspace => {
-                    has_workspaces = true;
-                    format!("{} (Workspace)", name(&path.with_extension("")))
-                }
-                _ => name(&path),
-            };
-            // `simulate folder icon`.
-            item(&path, title, "explorer.exe")
-        })
-        .collect();
+    let local = |entry| Some((entry, path(entry)?));
+    let files = recent.files.iter().filter_map(local).filter(|(_, path)| !is_common_file(path));
+    let files: Vec<_> = files.take(MAX_JUMP_LIST_FILES.min(slots / 2)).map(|(entry, path)| item(entry, &path, program)).collect();
+    let folders: Vec<_> = recent.workspaces.iter().filter_map(local).take(slots - files.len()).collect();
+    let has_workspaces = folders.iter().any(|(entry, _)| kind(entry) == Some(Kind::Workspace));
+    // `simulate folder icon`.
+    let folders = folders.iter().map(|(entry, path)| item(entry, path, "explorer.exe")).collect();
     let scope = "vs/platform/workspaces/electron-main/workspacesHistoryMainService";
     let folders_name = match has_workspaces {
         true => localize_key(Some(&format!("{scope}#recentFoldersAndWorkspaces")), "Recent Folders & Workspaces").into_owned(),

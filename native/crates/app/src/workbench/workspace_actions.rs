@@ -476,9 +476,12 @@ impl Workbench {
             return;
         }
         let storage = self.shared_storage.clone();
+        let cleared = self.recently_opened == recently_opened::RecentlyOpened::default();
         let update = cx.spawn(async move |_, cx| {
-            // A burst of changes updates once, as the Dock does.
-            cx.background_executor().timer(DOCK_DOCUMENTS_DELAY).await;
+            // A burst of changes updates once, as the Dock does; a cleared list leaves the taskbar at once.
+            if !cleared {
+                cx.background_executor().timer(DOCK_DOCUMENTS_DELAY).await;
+            }
             let shown = cx.update(|cx| cx.default_global::<JumpList>().shown.take());
             let shown = cx.background_executor().spawn(async move {
                 let recent = recently_opened::load(&mut storage.lock().unwrap());
@@ -486,8 +489,7 @@ impl Workbench {
                     return shown;
                 }
                 match recently_opened::update_jump_list(&storage) {
-                    // Read again: the entries the user removed from the jump list are gone.
-                    Ok(()) => Some(recently_opened::load(&mut storage.lock().unwrap())),
+                    Ok(published) => Some(published),
                     Err(error) => {
                         eprintln!("[jump list] {error}");
                         None
