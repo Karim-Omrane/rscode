@@ -513,6 +513,23 @@ fn clearing_the_recently_opened_always_writes_the_jump_list(cx: &mut TestAppCont
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// storageMainService.ts `useInMemoryStorage`: extension tests run without the user's history, so they leave the jump
+/// list made of it alone.
+#[cfg(windows)]
+#[gpui::test]
+fn extension_tests_leave_the_jump_list_alone(cx: &mut TestAppContext) {
+    use crate::recently_opened::jump_list;
+    let (dir, workbench, cx) = workbench_with("jump-list-extension-tests", "{}", cx);
+    jump_list::fake::set(Vec::new());
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.development = Some(exthost::extension_development::ExtensionDevelopment { extension_path: dir.clone(), tests_path: Some(dir.join("tests")) });
+        workbench.recently_opened_changed(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(jump_list::fake::lists().len(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// labels.ts `splitRecentLabel`: the Welcome page's Recent list and Open Recent show a Windows path's name with its
 /// parent beside it (win32 `basename` and `dirname`), not the whole path followed by `.`.
 #[test]

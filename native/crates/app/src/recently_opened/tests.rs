@@ -143,6 +143,16 @@ fn entries_removed_from_the_jump_list_leave_the_recently_opened() {
     assert_eq!(load(&mut shared), recent);
 }
 
+/// `URI.file` throws for four leading slashes: such an entry is skipped, and the others still leave.
+#[cfg(windows)]
+#[test]
+fn a_removed_entry_that_is_no_file_uri_is_skipped() {
+    let mut shared = Storage::in_memory();
+    add(&mut shared, vec![entry(Kind::Folder, Path::new("C:\\a"), None)]);
+    let recent = without_removed(&mut shared, &[r#""\\\\a""#.into(), r#""c:\a""#.into()]);
+    assert_eq!(recent, RecentlyOpened::default());
+}
+
 /// Windows counts UTF-16 units: an emoji is two, and is never cut in half.
 #[cfg(windows)]
 #[test]

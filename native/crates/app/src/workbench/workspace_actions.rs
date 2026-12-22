@@ -474,10 +474,12 @@ impl Workbench {
     }
 
     /// `handleWindowsJumpList`: the jump list follows the list, off the main thread and only when it changed. Not in
-    /// portable mode, to leave no traces on the machine.
+    /// portable mode, to leave no traces on the machine, and not in extension tests, whose history is an empty one in
+    /// memory.
     #[cfg(windows)]
     fn update_jump_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !recently_opened::has_jump_list() {
+        let extension_tests = self.development.as_ref().is_some_and(|development| development.tests_path.is_some());
+        if extension_tests || !recently_opened::has_jump_list() {
             return;
         }
         let storage = self.shared_storage.clone();

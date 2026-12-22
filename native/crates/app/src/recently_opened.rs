@@ -228,7 +228,7 @@ pub fn update_jump_list(shared: &std::sync::Mutex<Storage>) -> windows::core::Re
 /// The recently opened after the entries the user removed from the jump list, given by their arguments, left it.
 #[cfg(windows)]
 fn without_removed(shared: &mut Storage, removed: &[String]) -> RecentlyOpened {
-    let uris: Vec<String> = removed.iter().filter_map(|arguments| jump_list::unquoted(arguments)).map(|path| file_uri_string(Path::new(path))).collect();
+    let uris: Vec<String> = removed.iter().filter_map(|arguments| config::uri::Uri::try_file(jump_list::unquoted(arguments)?).ok()).map(|uri| uri.to_string(false)).collect();
     if !uris.is_empty() {
         remove(shared, &uris.iter().map(String::as_str).collect::<Vec<_>>());
     }
