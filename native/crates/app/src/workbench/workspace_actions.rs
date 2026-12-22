@@ -428,6 +428,11 @@ impl Workbench {
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 recently_opened::clear(&mut workbench.shared_storage.lock().unwrap());
                 workbench.clear_editor_history();
+                // Another process may have filled the taskbar since this one's last list, so an equal one is written too.
+                #[cfg(windows)]
+                {
+                    cx.default_global::<JumpList>().shown = None;
+                }
                 workbench.recently_opened_changed(window, cx);
             });
         })
@@ -440,7 +445,7 @@ impl Workbench {
         self.update_menubar(window, cx);
         self.update_dock_documents(cx);
         #[cfg(windows)]
-        self.update_jump_list(cx);
+        self.update_jump_list(window, cx);
     }
 
     /// `macOSRecentDocumentsUpdater`: the Dock's recent documents follow the list 800 ms after its last change, from
@@ -469,34 +474,47 @@ impl Workbench {
     }
 
     /// `handleWindowsJumpList`: the jump list follows the list, off the main thread and only when it changed. Not in
-    /// portable mode, to leave no traces on the machine, and not in tests, which leave the machine's list alone.
+    /// portable mode, to leave no traces on the machine.
     #[cfg(windows)]
-    fn update_jump_list(&mut self, cx: &mut Context<Self>) {
-        if cfg!(test) || crate::portable::data().is_some() {
+    fn update_jump_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !recently_opened::has_jump_list() {
             return;
         }
         let storage = self.shared_storage.clone();
+        let window = window.window_handle();
         let cleared = self.recently_opened == recently_opened::RecentlyOpened::default();
-        let update = cx.spawn(async move |_, cx| {
+        let update = cx.spawn(async move |workbench, cx| {
             // A burst of changes updates once, as the Dock does; a cleared list leaves the taskbar at once.
             if !cleared {
                 cx.background_executor().timer(DOCK_DOCUMENTS_DELAY).await;
             }
             let shown = cx.update(|cx| cx.default_global::<JumpList>().shown.take());
-            let shown = cx.background_executor().spawn(async move {
+            let (shown, changed) = cx.background_executor().spawn(async move {
                 let recent = recently_opened::load(&mut storage.lock().unwrap());
                 if shown.as_ref() == Some(&recent) {
-                    return shown;
+                    return (shown, false);
                 }
                 match recently_opened::update_jump_list(&storage) {
-                    Ok(published) => Some(published),
+                    Ok(published) => {
+                        let changed = published != recent;
+                        (Some(published), changed)
+                    }
                     Err(error) => {
                         eprintln!("[jump list] {error}");
-                        None
+                        (None, false)
                     }
                 }
             }).await;
             cx.update(|cx| cx.default_global::<JumpList>().shown = shown);
+            if changed {
+                // `removeRecentlyOpened` fires `onDidChangeRecentlyOpened`: Open Recent loses the removed entries too.
+                let _ = window.update(cx, |_, window, cx| {
+                    workbench.update(cx, |workbench, cx| {
+                        workbench.recently_opened = recently_opened::load(&mut workbench.shared_storage.lock().unwrap());
+                        workbench.update_menubar(window, cx);
+                    })
+                });
+            }
         });
         cx.default_global::<JumpList>().update = Some(update);
     }

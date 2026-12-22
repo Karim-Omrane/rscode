@@ -3,7 +3,7 @@
 //! stored, so ones of schemes the port cannot open (remote) survive its writes.
 
 #[cfg(windows)]
-mod jump_list;
+pub(crate) mod jump_list;
 #[cfg(test)]
 mod tests;
 
@@ -192,6 +192,15 @@ pub fn set_dock_documents(documents: &[(PathBuf, bool)]) {
 /// Tests leave the machine's Dock alone; Linux and Windows have no Dock.
 #[cfg(any(test, not(target_os = "macos")))]
 pub fn set_dock_documents(_documents: &[(PathBuf, bool)]) {}
+
+/// Not in portable mode. Tests leave the machine's list alone: only one with a fake shell has a list.
+#[cfg(windows)]
+pub fn has_jump_list() -> bool {
+    #[cfg(test)]
+    return jump_list::fake::is_set();
+    #[cfg(not(test))]
+    crate::portable::data().is_none()
+}
 
 /// `updateWindowsJumpList`: New Window, the recent folders and workspaces and the recent files in the menu of the
 /// taskbar button. Entries the user removed there leave the recently opened too. Upstream leaves files to the shell's

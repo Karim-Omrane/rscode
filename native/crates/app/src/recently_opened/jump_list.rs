@@ -42,6 +42,11 @@ static PUBLISHING: Mutex<()> = Mutex::new(());
 /// for and the arguments of the entries the user removed. Windows refuses a category with a removed entry
 /// (microsoft/vscode#15052). Blocks on the shell, so never call it on the main thread.
 pub fn publish(program: &str, tasks: &[Item], categories: impl FnOnce(usize, Vec<String>) -> Vec<Category> + Send) -> Result<()> {
+    #[cfg(test)]
+    if fake::is_set() {
+        fake::publish(categories);
+        return Ok(());
+    }
     let _publishing = PUBLISHING.lock().unwrap();
     // A thread of its own: the executor's threads belong to a multithreaded apartment.
     std::thread::scope(|scope| {
@@ -56,6 +61,42 @@ pub fn publish(program: &str, tasks: &[Item], categories: impl FnOnce(usize, Vec
         });
         publish.join().expect("the jump list thread does not panic")
     })
+}
+
+/// A test's stand-in for the shell, on the test's own thread.
+#[cfg(test)]
+pub mod fake {
+    use super::Category;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Shell {
+        removed: Vec<String>,
+        lists: Vec<Vec<Category>>,
+    }
+
+    thread_local!(static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) });
+
+    /// Starts a shell from which the user removed the entries with these arguments.
+    pub fn set(removed: Vec<String>) {
+        SHELL.set(Some(Shell { removed, lists: Vec::new() }));
+    }
+
+    pub fn is_set() -> bool {
+        SHELL.with_borrow(Option::is_some)
+    }
+
+    /// The categories of every list written so far.
+    pub fn lists() -> Vec<Vec<Category>> {
+        SHELL.with_borrow(|shell| shell.as_ref().map(|shell| shell.lists.clone()).unwrap_or_default())
+    }
+
+    /// As `BeginList`, tells of the removed entries once.
+    pub(super) fn publish(categories: impl FnOnce(usize, Vec<String>) -> Vec<Category>) {
+        let removed = SHELL.with_borrow_mut(|shell| std::mem::take(&mut shell.as_mut().unwrap().removed));
+        let list = categories(10, removed);
+        SHELL.with_borrow_mut(|shell| shell.as_mut().unwrap().lists.push(list));
+    }
 }
 
 /// # Safety
