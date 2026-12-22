@@ -677,9 +677,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs); a
     // window that loads again keeps the style it was created with.
     let window_decorations = workbench::title_bar_style::window_options_decorations(native_title_bar.unwrap_or_else(|| setting("window.titleBarStyle") == Some(json!("native"))));
-    // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
-    // `noRecentEntry` keep them out.
-    if !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
+    if remembers_opened(development.as_ref(), no_recent_entry, &args) {
         add_recently_opened(&mut shared_storage.lock().unwrap(), workspace.as_ref(), files.open.iter().map(|file| file.path.as_path()));
     }
     let workspace_trust = workspace_trust::WorkspaceTrust::new(shared_storage.clone(), workspace_trust::Startup {
@@ -1193,6 +1191,22 @@ fn a_finder_launch_restores_the_last_session_only_with_preserve() {
     assert_eq!(restored_with("preserve"), [folder]);
     assert_eq!(restored_with("all"), []);
     std::fs::remove_dir_all(&user_data).unwrap();
+}
+
+/// windowsMainService.ts `open`: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
+/// `noRecentEntry` keep what a window opens out of the recently opened, and so does an extension development window
+/// (`isExtensionDevelopmentHost`).
+fn remembers_opened(development: Option<&ExtensionDevelopment>, no_recent_entry: bool, args: &[String]) -> bool {
+    development.is_none() && !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened")
+}
+
+#[test]
+fn an_extension_development_window_is_not_remembered() {
+    let development = ExtensionDevelopment { extension_path: "/extension".into(), tests_path: None };
+    assert!(remembers_opened(None, false, &[]));
+    assert!(!remembers_opened(Some(&development), false, &[]));
+    assert!(!remembers_opened(None, true, &[]));
+    assert!(!remembers_opened(None, false, &["--skip-add-to-recently-opened".to_owned()]));
 }
 
 /// windowsMainService.ts `open` with `addRecentlyOpened`: the window's folder or workspace and its file.
