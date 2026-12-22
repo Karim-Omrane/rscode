@@ -513,6 +513,8 @@ impl Workbench {
                     if stored != workbench.recently_opened {
                         workbench.recently_opened = recently_opened::load(&mut workbench.shared_storage.lock().unwrap());
                         workbench.update_menubar(window, cx);
+                        // The Welcome page lists them too.
+                        cx.notify();
                     }
                 })
             });

@@ -437,7 +437,7 @@ fn the_dock_follows_the_recently_opened_list_after_800_ms(cx: &mut TestAppContex
 }
 
 /// Two folders are recently opened and one was removed from the jump list; `meanwhile` runs before the update that
-/// finds it, which takes it out of Open Recent without waiting for the next focus.
+/// finds it, which takes it out of Open Recent and redraws the Welcome page's list without waiting for the next focus.
 #[cfg(windows)]
 #[track_caller]
 fn assert_removal_reaches_open_recent(name: &str, cx: &mut TestAppContext, meanwhile: impl FnOnce(&Workbench)) {
@@ -451,8 +451,12 @@ fn assert_removal_reaches_open_recent(name: &str, cx: &mut TestAppContext, meanw
         meanwhile(workbench);
         assert_eq!(workbench.recently_opened.workspaces.len(), 2);
     });
+    let redrawn = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = redrawn.clone();
+    cx.update(|_, cx| cx.observe(&workbench, move |_, _| seen.set(true)).detach());
     cx.executor().advance_clock(super::DOCK_DOCUMENTS_DELAY);
     cx.run_until_parked();
+    assert!(redrawn.get(), "the Welcome page draws the new list");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.recently_opened.workspaces.clone()), [kept]);
     let _ = std::fs::remove_dir_all(dir);
 }
