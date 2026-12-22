@@ -44,8 +44,7 @@ static PUBLISHING: Mutex<()> = Mutex::new(());
 pub fn publish(program: &str, tasks: &[Item], categories: impl FnOnce(usize, Vec<String>) -> Vec<Category> + Send) -> Result<()> {
     #[cfg(test)]
     if fake::is_set() {
-        fake::publish(categories);
-        return Ok(());
+        return fake::publish(categories);
     }
     let _publishing = PUBLISHING.lock().unwrap();
     // A thread of its own: the executor's threads belong to a multithreaded apartment.
@@ -68,18 +67,26 @@ pub fn publish(program: &str, tasks: &[Item], categories: impl FnOnce(usize, Vec
 pub mod fake {
     use super::Category;
     use std::cell::RefCell;
+    use windows::Win32::Foundation::E_FAIL;
+    use windows::core::Result;
 
     #[derive(Default)]
     struct Shell {
         removed: Vec<String>,
         lists: Vec<Vec<Category>>,
+        failing: bool,
     }
 
     thread_local!(static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) });
 
     /// Starts a shell from which the user removed the entries with these arguments.
     pub fn set(removed: Vec<String>) {
-        SHELL.set(Some(Shell { removed, lists: Vec::new() }));
+        SHELL.set(Some(Shell { removed, ..Shell::default() }));
+    }
+
+    /// From now on the shell refuses to commit a list.
+    pub fn fail() {
+        SHELL.with_borrow_mut(|shell| shell.as_mut().unwrap().failing = true);
     }
 
     pub fn is_set() -> bool {
@@ -92,10 +99,17 @@ pub mod fake {
     }
 
     /// As `BeginList`, tells of the removed entries once.
-    pub(super) fn publish(categories: impl FnOnce(usize, Vec<String>) -> Vec<Category>) {
+    pub(super) fn publish(categories: impl FnOnce(usize, Vec<String>) -> Vec<Category>) -> Result<()> {
         let removed = SHELL.with_borrow_mut(|shell| std::mem::take(&mut shell.as_mut().unwrap().removed));
         let list = categories(10, removed);
-        SHELL.with_borrow_mut(|shell| shell.as_mut().unwrap().lists.push(list));
+        SHELL.with_borrow_mut(|shell| {
+            let shell = shell.as_mut().unwrap();
+            if shell.failing {
+                return Err(E_FAIL.into());
+            }
+            shell.lists.push(list);
+            Ok(())
+        })
     }
 }
 

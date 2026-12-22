@@ -502,17 +502,18 @@ impl Workbench {
                     }
                 }
             }).await;
-            // `removeRecentlyOpened` fires `onDidChangeRecentlyOpened`: Open Recent loses the removed entries too. The
-            // menu is what is compared, as a replaced update may have taken them out of the storage already.
+            cx.update(|cx| cx.default_global::<JumpList>().shown = shown);
+            // `removeRecentlyOpened` fires `onDidChangeRecentlyOpened`: Open Recent loses the removed entries too, also
+            // when the shell then refused the list or a replaced update took them out of the storage.
             let _ = window.update(cx, |_, window, cx| {
                 workbench.update(cx, |workbench, cx| {
-                    if shown.as_ref().is_some_and(|shown| *shown != workbench.recently_opened) {
-                        workbench.recently_opened = recently_opened::load(&mut workbench.shared_storage.lock().unwrap());
+                    let recent = recently_opened::load(&mut workbench.shared_storage.lock().unwrap());
+                    if recent != workbench.recently_opened {
+                        workbench.recently_opened = recent;
                         workbench.update_menubar(window, cx);
                     }
                 })
             });
-            cx.update(|cx| cx.default_global::<JumpList>().shown = shown);
         });
         cx.default_global::<JumpList>().update = Some(update);
     }
