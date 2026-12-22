@@ -489,27 +489,29 @@ impl Workbench {
                 cx.background_executor().timer(DOCK_DOCUMENTS_DELAY).await;
             }
             let shown = cx.update(|cx| cx.default_global::<JumpList>().shown.take());
-            let shown = cx.background_executor().spawn(async move {
+            let (shown, stored) = cx.background_executor().spawn(async move {
                 let recent = recently_opened::load(&mut storage.lock().unwrap());
                 if shown.as_ref() == Some(&recent) {
-                    return shown;
+                    return (shown, recent);
                 }
-                match recently_opened::update_jump_list(&storage) {
+                let shown = match recently_opened::update_jump_list(&storage) {
                     Ok(published) => Some(published),
                     Err(error) => {
                         eprintln!("[jump list] {error}");
                         None
                     }
-                }
+                };
+                let stored = recently_opened::load(&mut storage.lock().unwrap());
+                (shown, stored)
             }).await;
             cx.update(|cx| cx.default_global::<JumpList>().shown = shown);
             // `removeRecentlyOpened` fires `onDidChangeRecentlyOpened`: Open Recent loses the removed entries too, also
-            // when the shell then refused the list or a replaced update took them out of the storage.
+            // when the shell then refused the list or a replaced update took them out of the storage. This thread
+            // reads the storage only for a menu that is behind it, and again, as it may have changed since.
             let _ = window.update(cx, |_, window, cx| {
                 workbench.update(cx, |workbench, cx| {
-                    let recent = recently_opened::load(&mut workbench.shared_storage.lock().unwrap());
-                    if recent != workbench.recently_opened {
-                        workbench.recently_opened = recent;
+                    if stored != workbench.recently_opened {
+                        workbench.recently_opened = recently_opened::load(&mut workbench.shared_storage.lock().unwrap());
                         workbench.update_menubar(window, cx);
                     }
                 })
