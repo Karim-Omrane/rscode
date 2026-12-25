@@ -232,7 +232,7 @@ impl Workbench {
     /// window follows (`onWorkspaceConfigurationChanged`).
     fn write_workspace_folders(&mut self, to_add: &[FolderToAdd], to_remove: &[WorkspaceFolder], index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let file = self.workspace().and_then(|workspace| workspace.file.clone()).expect("called in a workspace");
-        let content = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+        let content = std::fs::read_to_string(&file).map_err(|error| crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&file.to_string_lossy(), &error.to_string()]))?;
         let raw = config::json::parse(&content, &mut Vec::new(), config::json::ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..Default::default() }).unwrap_or_default();
         let configured = raw["folders"].as_array().cloned().unwrap_or_default();
         let Some(folders) = updated_folders(&configured, &file, to_add, to_remove, index) else { return Ok(()) };
@@ -260,7 +260,6 @@ impl Workbench {
         self.configuration_changed(change, before, cx);
         // configuration.ts `onDidChangeWorkspaceFolders`: the added folders' settings migrate too.
         self.migrate_configurations(cx);
-        self.text_files.watched_files.clear();
         self.start_file_watcher(cx);
         self.sync_settings_watches();
         // An added folder of another scheme waits for its provider's activation, then for its settings.

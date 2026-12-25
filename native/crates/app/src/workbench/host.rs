@@ -184,7 +184,7 @@ impl Workbench {
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             // partsSplash.ts `background`: `editorBackground`, which every theme kind has a default for.
-            let background = workbench.theme.opaque_on_workbench("editor.background").unwrap_or(gpui::rgb(0x000000));
+            let background = workbench.theme.on_workbench("editor.background").unwrap_or(gpui::rgb(0x000000));
             let handle = window.window_handle();
             window.replace_root(cx, |_, _| RelaunchSplash { background });
             cx.spawn(async move |_, cx| {
@@ -231,7 +231,16 @@ impl Workbench {
             self.lifecycle.title = title;
         }
         let edited = self.editors.all_editors().any(|editor| editor.is_dirty());
-        let represented = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
+        let represented = self.editors.active().and_then(|editor| {
+            let document = editor.document();
+            match document.scheme.as_str() {
+                "file" => Some(document.path.clone()),
+                crate::notebook::NOTEBOOK_EDITOR_SCHEME | crate::notebook::CELL_SCHEME => {
+                    self.active_notebook_resource().filter(|(scheme, _)| scheme == "file").map(|(_, path)| path)
+                }
+                _ => None,
+            }
+        });
         if self.lifecycle.document_edited == edited && self.lifecycle.represented_filename == represented {
             return;
         }
@@ -341,7 +350,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     let profile = CliProfile::from_args(&args, launched_from_cli);
     let mut command_line = CommandLine::from_args(&parsed, &cwd);
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
-    // Without a window to remove from, `--remove` folders open (windowsMainService.ts `doOpen`).
+    // Without a window to add to or remove from, `--add` and `--remove` folders open (windowsMainService.ts `open`).
     if last_active.is_none() {
         command_line.without_window();
     }
@@ -475,6 +484,10 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
         match existing {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
                 workbench.open_command_line_files(request.files, None, window, cx);
+                // A window left from a suspended session can have a surface the
+                // compositor no longer maps: activating it alone shows nothing,
+                // so force a redraw first.
+                window.refresh();
                 window.activate_window();
             })),
             #[cfg(not(test))]
